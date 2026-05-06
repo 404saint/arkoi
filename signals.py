@@ -10,8 +10,8 @@ import asyncio
 import aiohttp
 import re
 import os
-import sys
 import socket
+from contextlib import redirect_stderr
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -192,15 +192,15 @@ async def check_domain_age(domain: str) -> tuple[AgeStatus, int]:
     Hard 6s timeout prevents slow WHOIS servers from stalling the pipeline.
     """
     def _whois_lookup():
-        old_stderr = sys.stderr
+        old_timeout = socket.getdefaulttimeout()
+        socket.setdefaulttimeout(5.0)
         try:
-            sys.stderr = open(os.devnull, "w")
-            return whois.whois(domain)
+            with open(os.devnull, "w") as devnull, redirect_stderr(devnull):
+                return whois.whois(domain)
         except Exception:
             return None
         finally:
-            sys.stderr.close()
-            sys.stderr = old_stderr
+            socket.setdefaulttimeout(old_timeout)
 
     loop = asyncio.get_event_loop()
     try:
