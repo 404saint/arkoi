@@ -116,6 +116,36 @@ def check_consensus(result, total_engines: int) -> ConsensusLevel:
         return ConsensusLevel.LOW
 
 
+# Well-known platforms that legitimately rank high and use keyword-rich titles
+_KNOWN_PLATFORMS = {
+    "youtube.com", "youtu.be", "reddit.com", "stackoverflow.com", "github.com",
+    "medium.com", "linkedin.com", "twitter.com", "x.com",
+    "facebook.com", "instagram.com", "quora.com", "wikipedia.org",
+    "docs.microsoft.com", "learn.microsoft.com", "support.google.com",
+}
+
+
+_HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _is_known_platform(domain: str) -> bool:
+    """Return True if domain is a valid hostname matching a known platform or its subdomain."""
+    if not isinstance(domain, str):
+        return False
+    normalized = domain.strip().lower().rstrip(".")
+    if normalized.startswith("www."):
+        normalized = normalized[4:]
+    if not normalized or len(normalized) > 253:
+        return False
+    labels = normalized.split(".")
+    if len(labels) < 2 or not all(_HOSTNAME_LABEL_RE.match(label) for label in labels):
+        return False
+    return any(
+        normalized == platform or normalized.endswith("." + platform)
+        for platform in _KNOWN_PLATFORMS
+    )
+
+
 def check_rank_anomaly(
     result,
     vendor_status: VendorStatus,
@@ -126,9 +156,16 @@ def check_rank_anomaly(
     Flag if an unknown/unrelated domain is ranked high,
     or if the official vendor domain is ranked suspiciously low.
     """
-    # Unknown domain in top 3 on any engine = suspicious promotion
-    if vendor_status in (VendorStatus.UNRELATED, VendorStatus.VENDOR_IMPOSTER):
+    # Imposter domains in top 3 on any engine are always flagged
+    if vendor_status == VendorStatus.VENDOR_IMPOSTER:
         if result.best_rank <= 3:
+            return RankAnomaly.UNKNOWN_PROMOTED
+
+    # Unknown domain in top 3 on any engine = suspicious promotion,
+    # except well-known platforms (e.g. YouTube, Reddit) which routinely
+    # rank #1 on engines like Yandex without indicating SEO poisoning.
+    if vendor_status == VendorStatus.UNRELATED:
+        if result.best_rank <= 3 and not _is_known_platform(result.domain):
             return RankAnomaly.UNKNOWN_PROMOTED
 
     # Official vendor domain ranked below position 5 across all engines
@@ -138,15 +175,6 @@ def check_rank_anomaly(
             return RankAnomaly.VENDOR_BURIED
 
     return RankAnomaly.NORMAL
-
-
-# Well-known platforms that use keyword-rich titles legitimately
-_KNOWN_PLATFORMS = {
-    "youtube.com", "reddit.com", "stackoverflow.com", "github.com",
-    "medium.com", "linkedin.com", "twitter.com", "x.com",
-    "facebook.com", "instagram.com", "quora.com", "wikipedia.org",
-    "docs.microsoft.com", "learn.microsoft.com", "support.google.com",
-}
 
 
 def check_relevance(title: str, url: str, parsed_query) -> RelevanceStatus:
@@ -175,7 +203,7 @@ def check_relevance(title: str, url: str, parsed_query) -> RelevanceStatus:
 
     # Keyword stuffing — skip check for known legitimate platforms
     # YouTube/Reddit titles naturally repeat search terms; that's not stuffing
-    if domain not in _KNOWN_PLATFORMS:
+    if not _is_known_platform(domain):
         title_lower = title.lower()
         title_token_hits = sum(1 for t in tokens if t in title_lower)
         # Stuffed = hits ALL meaningful tokens AND title is short (density check)
